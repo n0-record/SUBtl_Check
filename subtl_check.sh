@@ -322,13 +322,20 @@ GRAND_DEAD=0
 
 check_file() {
     local infile="$1"
-    local base tmp_status alive_file
+    local base tmp_status tmp_hosts alive_file
     base="$(basename "$infile" .txt)"
     alive_file="$OUTPUT_DIR/${base}_alive.txt"      # the only saved per-list file: clean alive URLs
 
-    # Count non-blank, non-comment input hosts.
+    # Clean copy of the input for httpx: strip Windows \r and surrounding
+    # whitespace, drop blank lines and #comments, dedupe. Otherwise httpx probes
+    # the comment lines too and counts them as dead hosts.
+    tmp_hosts="$(mktemp)"
+    tr -d '\r' < "$infile" \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+        | grep -vE '^(#|$)' | sort -u > "$tmp_hosts"
+
     local total
-    total=$(grep -vcE '^\s*(#|$)' "$infile" 2>/dev/null)
+    total=$(wc -l < "$tmp_hosts" | tr -d ' ')
     total=${total:-0}
 
     echo ""
@@ -339,6 +346,7 @@ check_file() {
 
     if [ "$total" -eq 0 ]; then
         echo "[!] No hosts to check in this list. Skipping."
+        rm -f "$tmp_hosts"
         return
     fi
 
@@ -351,7 +359,7 @@ check_file() {
     # (>/dev/null) so only our formatted breakdown reaches the screen.
     tmp_status="$(mktemp)"
     "$HTTPX_BIN" \
-        -l "$infile" \
+        -l "$tmp_hosts" \
         -silent \
         -no-color \
         -probe \
@@ -360,6 +368,14 @@ check_file() {
         -timeout "$HTTPX_TIMEOUT" \
         -retries "$HTTPX_RETRIES" \
         -o "$tmp_status" >/dev/null 2>&1
+    rm -f "$tmp_hosts"
+
+    # httpx always writes a SUCCESS/FAILED line per host in -probe mode; an
+    # empty result means httpx itself failed, not that every host is dead.
+    if [ ! -s "$tmp_status" ]; then
+        echo "[!] httpx produced no output for this list (crash or bad flags?)."
+        echo "    Run it by hand to see the error:  $HTTPX_BIN -l $infile -probe"
+    fi
 
     # Derive counts and the clean alive-hosts list (the one file we keep).
     local alive dead
